@@ -78,6 +78,22 @@ whole-site sweep every online checker charges for, free and local.
 Every flag, with a command you can paste:
 wcag-sweep/COMMAND.md.
 
+moderate-image
+~~~~~~~~~~~~~~
+
+Refuses an uploaded image that shows nudity, swimwear or underwear, rude
+gestures, hate symbols, violence or disturbing scenes, using Amazon Rekognition
+DetectModerationLabels. Written for profile pictures in a workplace app. The
+AWS request is signed in the script, so there is no SDK to install; an app that
+already has boto3 can use just the block-list logic.
+
+| Language | Folder | What you need installed |
+| --- | --- | --- |
+| Python | moderate-image/python/ | Python 3.9+ and an AWS key allowed rekognition:DetectModerationLabels. Unlike the other snippets, this one calls out: each image is sent to AWS once. |
+
+Every option, with a command you can paste:
+moderate-image/COMMAND.md.
+
 Twins
 -----
 
@@ -105,6 +121,7 @@ all of them:
 - Standard library only. No dependencies to install, no lockfile to drift. The
   one exception is vendored, not fetched: wcag-sweep carries axe-core beside the
   script, pinned by version and checksum, with its own licence in the folder.
+  moderate-image signs its AWS request itself rather than depend on boto3.
 - Exit code 0 when clean, 1 when the tool found something, so any snippet can
   be dropped into CI as a gate without a wrapper.
 - -help works, alongside --help, --h, -h, and -?.
@@ -121,6 +138,10 @@ Checks
 There is one, and it runs with nothing installed:
 
     python check_no_local_paths.py
+
+CI also runs the twin check (python check_md_twins.py --check) and the
+offline tests of moderate-image (python -m unittest test_moderate_image.py
+in its folder).
 
 CI runs it on every push to main and every pull request
 (.github/workflows/checks.yml), and it is a

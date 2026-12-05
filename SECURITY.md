@@ -16,9 +16,18 @@ nothing here to attack; it is code you copy into your project, where it becomes
 your code and inherits your trust boundary. So the honest things to be explicit
 about are what it does on your machine and what it sends anywhere.
 
-## Nothing here calls out
+## What calls out, and where
 
-No snippet makes a network request, and none of them reports usage anywhere.
+No snippet reports usage anywhere. Two make network requests, both to places
+you name:
+
+- **wcag-sweep** loads the pages of the site you point it at.
+- **moderate-image** sends each image you give it to Amazon Rekognition in your
+  own AWS account (`rekognition.<region>.amazonaws.com`, HTTPS), signed with
+  your own key, and nowhere else. Its INSTALL guide covers AWS's AI services
+  opt-out, so AWS does not keep those images to improve its models.
+
+The rest make no network request at all.
 The only `fetch` in the repository loads the bundled sound file from your own
 origin, alongside the script — it is an asset, not a beacon.
 
