@@ -50,12 +50,47 @@ Choose the **JSON** tab and paste:
 }
 ```
 
-Name it `image-moderation`. Then create a user (or use your server's role)
-and attach only this policy. The key can check images and do nothing else in
-your account, so a leaked key costs at most some image checks.
+Click **Next**, then set **Policy name** to `image-moderation` and click
+**Create policy**.
 
-On EC2, attach the policy to the instance role instead and skip the keys: the
-script finds the role by itself.
+Then make a user that has only this policy:
+
+1. In IAM, open **Users**, click **Create user**, set **User name** to
+   `image-moderation`, and click **Next**.
+2. Choose **Attach policies directly**, search for `image-moderation`, tick it,
+   click **Next**, then **Create user**.
+3. Open the new user, go to the **Security credentials** tab, and click
+   **Create access key**.
+4. Choose **Application running outside AWS**, click **Next**, then
+   **Create access key**.
+5. Copy the **Access key** and the **Secret access key** now. The secret is
+   shown only once; **Download .csv file** keeps a copy.
+
+The key can check images and do nothing else in your account, so a leaked key
+costs at most some image checks.
+
+### On EC2: use the instance role instead of a key
+
+If the app runs on an EC2 instance, give the policy to the instance's role
+and skip the user and keys above. The script finds the role by itself.
+
+1. In the **EC2** console, open **Instances** and click the instance. On the
+   **Details** tab, look at **IAM Role**.
+2. **If it names a role:** click the role name. On the role's page, click
+   **Add permissions**, then **Attach policies**, search for
+   `image-moderation`, tick it, and click **Add permissions**.
+3. **If it shows nothing:** in IAM open **Roles**, click **Create role**,
+   choose **AWS service** and use case **EC2**, click **Next**, tick
+   `image-moderation`, click **Next**, name it `app-server`, and click
+   **Create role**. Back on the instance, choose **Actions**, **Security**,
+   **Modify IAM role**, pick `app-server`, and click **Update IAM role**.
+4. **If the app runs in Docker on that instance:** choose **Actions**,
+   **Instance settings**, **Modify instance metadata options**, set
+   **Metadata response hop limit** to `2`, and click **Save**. With the
+   default of 1, a container cannot reach the role and the script reports
+   "no AWS credentials".
+
+No restart is needed. The role's new permission applies within a minute or so.
 
 ## Step 3 — Turn off AI training on your images
 
