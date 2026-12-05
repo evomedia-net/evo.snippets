@@ -48,9 +48,24 @@ Choose the JSON tab and paste:
       ]
     }
 
-Name it image-moderation. Then create a user (or use your server's role)
-and attach only this policy. The key can check images and do nothing else in
-your account, so a leaked key costs at most some image checks.
+Click Next, then set Policy name to image-moderation and click
+Create policy.
+
+Then make a user that has only this policy:
+
+1. In IAM, open Users, click Create user, set User name to
+   image-moderation, and click Next.
+2. Choose Attach policies directly, search for image-moderation, tick it,
+   click Next, then Create user.
+3. Open the new user, go to the Security credentials tab, and click
+   Create access key.
+4. Choose Application running outside AWS, click Next, then
+   Create access key.
+5. Copy the Access key and the Secret access key now. The secret is
+   shown only once; Download .csv file keeps a copy.
+
+The key can check images and do nothing else in your account, so a leaked key
+costs at most some image checks.
 
 On EC2, attach the policy to the instance role instead and skip the keys: the
 script finds the role by itself.
