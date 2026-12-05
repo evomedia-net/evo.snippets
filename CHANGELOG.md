@@ -32,7 +32,7 @@ and the release moves them under its version.
 
 ### Documentation
 
-- **moderate-image:** INSTALL Step 2 follows the IAM console click by click: Next before the policy name, then the user and its access key ([#54](https://github.com/evomedia-net/evo.snippets/pull/54))
+- **moderate-image:** INSTALL Step 2 follows the IAM console click by click: Next before the policy name, then the user and its access key, and steps for an EC2 instance role ([#54](https://github.com/evomedia-net/evo.snippets/pull/54))
 - **changelog:** the fleet format, evo.polaris's with no date on version headings; the .txt twins underline a third-level heading with ~ ([#49](https://github.com/evomedia-net/evo.snippets/pull/49))
 
 ## v0.0.0.1.3
