@@ -36,3 +36,9 @@ jobs:
         # in memory and compares, so a .md edit that forgets to run the
         # generator fails here rather than shipping a stale mirror in public.
         run: python check_md_twins.py --check
+
+      - name: moderate-image offline tests
+        # No AWS account and no network: the request signature is checked
+        # against AWS's published SigV4 example, and the call itself is faked.
+        working-directory: moderate-image/python
+        run: python -m unittest test_moderate_image.py

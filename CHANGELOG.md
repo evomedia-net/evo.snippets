@@ -16,6 +16,7 @@ and the release moves them under its version.
 
 ### Added
 
+- **moderate-image:** refuse uploaded images that Amazon Rekognition flags (nudity, swimwear, hate symbols, violence), standard library only ([#53](https://github.com/evomedia-net/evo.snippets/pull/53))
 - **wcag-sweep:** sweep a site behind its sign-in, and the whole of a site with no page cap ([#44](https://github.com/evomedia-net/evo.snippets/pull/44))
 - **wcag-sweep:** whole-site WCAG 2.2 A/AA sweep with axe-core in headless Chrome, with crawl, sitemap, reflow check and an HTML report ([#36](https://github.com/evomedia-net/evo.snippets/pull/36))
 
