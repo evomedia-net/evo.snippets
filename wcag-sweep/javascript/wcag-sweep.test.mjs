@@ -16,6 +16,7 @@ import { parseArgs, UsageError, normalizeUrl, sameOrigin, looksLikePage, isPriva
 import { parseHeader, SIGNED_IN_EXCLUDE, withHeaders, domainMatch, toCookieParams, seedStorageScript, writeSession, readSession, isSignInPage, sweep, captureSession } from './wcag-sweep.mjs'
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { publicAddresses, isLocalName, requestAt, readSitemap } from './wcag-sweep.mjs'
+import { indexSource, lineFor } from './wcag-sweep.mjs'
 import { createServer as createTcpServer } from 'node:net'
 import { tmpdir } from 'node:os'
 
@@ -838,4 +839,84 @@ test('sitemaps under --public-only: a private sitemap, a private child of a publ
     assert.deepEqual(await readSitemap(`http://127.0.0.2:${privPort}/sitemap.xml`), [])
     assert.equal(priv.hits.length, 1)
   } finally { pubServer.close(); priv.server.close() }
+})
+
+// ── the line in the page's source ────────────────────────────────────────────
+test('source lines: start tags by kind, each at the line it starts on, passing over comments and what is inside scripts, styles, titles, noscript and templates', () => {
+  const html = [
+    '<!doctype html>',                                         // 1
+    '<html lang="en">',                                        // 2
+    '<head><title>A <b>title</b></title>',                     // 3
+    '<script>const s = "<img src=x>"</script>',                // 4
+    '<!-- <img src="commented.png"> -->',                      // 5
+    '<style>p > a { color: red }</style></head><body>',        // 6
+    '<noscript><img src="ns.gif"></noscript>',                 // 7
+    '<template><p>in a template</p></template>',               // 8
+    '<p class="lede x">Hello &amp; welcome</p>',               // 9
+    '<img',                                                    // 10
+    '  src="a&amp;b.png" alt=\'\'>',                           // 11
+    '<A HREF="/x">Go</A>',                                     // 12
+    '</body></html>',
+  ].join('\n')
+  const ix = indexSource(html)
+  assert.deepEqual(ix.get('img').map((t) => t.line), [10], 'a tag over two lines is at the line it starts on')
+  assert.equal(ix.get('img')[0].attrs.src, 'a&b.png'); assert.equal(ix.get('img')[0].attrs.alt, '')
+  assert.deepEqual(ix.get('p').map((t) => [t.line, t.text, t.attrs.class]), [[9, 'Hello & welcome', 'lede x']])
+  assert.deepEqual([ix.get('a')[0].line, ix.get('a')[0].attrs.href], [12, '/x'])
+  assert.equal(ix.get('html')[0].line, 2)
+  assert.equal(ix.has('b'), false, 'nothing inside <title> is an element')
+})
+
+test('source lines: the nth element of a kind is the nth tag when nothing was added; otherwise its attributes or text place it, or nothing does', () => {
+  const ix = indexSource(['<body>', '<p>First</p>', '<p>Second</p>', '<a href="/a">A</a>', '<a href="/b">B</a>', '<p id="x"></p>', '</body>'].join('\n'))
+  const at = (o) => ({ attrs: {}, text: '', twins: 1, rank: 0, ...o })
+  assert.equal(lineFor(ix, at({ tag: 'p', nth: 1, count: 3, text: 'Second' })), 3, 'the page as served')
+  assert.equal(lineFor(ix, at({ tag: 'p', nth: 2, count: 4, text: 'Second' })), 3, 'a script added a <p> above it: its text places it')
+  assert.equal(lineFor(ix, at({ tag: 'p', nth: 3, count: 4, attrs: { id: 'x' } })), 6, 'and so does an id')
+  assert.equal(lineFor(ix, at({ tag: 'a', nth: 0, count: 3, attrs: { href: '/b' }, text: 'B' })), 5, 'and an href')
+  assert.equal(lineFor(ix, at({ tag: 'p', nth: 0, count: 4, attrs: { class: 'banner' }, text: 'Cookies?' })), null, 'the element a script added is nowhere in the source')
+  assert.equal(lineFor(ix, at({ tag: 'img', nth: 0, count: 1 })), null, 'a kind the source does not have')
+  assert.equal(lineFor(null, at({ tag: 'p', nth: 0, count: 3 })), null, 'a source that could not be read')
+  assert.equal(lineFor(indexSource('<div class="a">x</div>'), at({ tag: 'div', nth: 0, count: 1, attrs: { class: 'a open' }, text: 'x' })), 1, 'a class a script added does not lose the element')
+})
+
+test('source lines: when a script copied an element the source has, no copy is given its line', () => {
+  const ix = indexSource('<img src="a.png">\n<img src="b.png">')
+  const copy = { tag: 'img', attrs: { src: 'a.png' }, text: '', count: 3, twins: 2 }
+  assert.equal(lineFor(ix, { ...copy, nth: 0, rank: 0 }), null)
+  assert.equal(lineFor(ix, { ...copy, nth: 1, rank: 1 }), null)
+  assert.equal(lineFor(ix, { tag: 'img', attrs: { src: 'b.png' }, text: '', count: 3, twins: 1, rank: 0, nth: 2 }), 2, 'the element that is still one of a kind keeps its line')
+})
+
+test('sweep: every failing element carries the line its tag starts on in the page source, and one a script added carries none', { skip: chrome ? false : 'no Chrome, Edge or Chromium here' }, async () => {
+  const page = [
+    '<!doctype html>',                                                                     // 1
+    '<html lang="en">',                                                                    // 2
+    '<head><title>Lines</title>',                                                          // 3
+    '<meta name="viewport" content="width=device-width, initial-scale=1"></head>',        // 4
+    '<body><main>',                                                                        // 5
+    '<h1>Lines</h1>',                                                                      // 6
+    '<p>Before the image.</p>',                                                            // 7
+    '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">',                              // 8: no alt
+    '<p style="color:#bbb;background:#fff">Too faint to read.</p>',                        // 9: contrast
+    '<div class="tight" style="width:60px;height:18px;overflow:hidden">Clipped text here</div>', // 10: clips at 320px
+    '<div id="slot"></div>',                                                               // 11
+    '<script>const i = document.createElement("img"); i.src = "data:image/gif;base64,R0lGODlhAgACAAAAACw="; document.getElementById("slot").append(i); document.body.prepend(document.createElement("p"))</script>',
+    '</main></body></html>',
+  ].join('\n')
+  const site = createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(page) })
+  const base = `http://127.0.0.1:${await listen(site)}`
+  try {
+    const { report } = await sweep(parseArgs([`${base}/`, '--width', '1280', '--reflow', '--delay', '0', '--timeout', '15000', '--fail-on', 'none', '--quiet', '--chrome', chrome]), () => {})
+    const [p] = report.pages
+    const nodes = Object.fromEntries(p.results[0].violations.map((v) => [v.id, v.nodes]))
+    const images = nodes['image-alt'].map((n) => n.line)
+    assert.equal(images.length, 2)
+    assert.ok(images.includes(8), 'the image in the source is at line 8')
+    assert.ok(images.includes(null), 'the image a script added has no line')
+    assert.deepEqual(nodes['color-contrast'].map((n) => n.line), [9], 'found by its text, although a script added a <p> above it')
+    for (const v of p.results[0].violations) for (const n of v.nodes) assert.ok(!('at' in n), 'the locator is not kept in the report')
+    assert.deepEqual(p.reflow.clipped.map((c) => c.line), [10])
+    assert.match(renderHtml(report), /<code>img<\/code><br><small>line 8<\/small>|line 8<\/small>/)
+  } finally { site.close() }
 })

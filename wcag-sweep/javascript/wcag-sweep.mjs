@@ -29,7 +29,7 @@ import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
-export const VERSION = '1.3.0'
+export const VERSION = '1.4.0'
 const HERE = dirname(fileURLToPath(import.meta.url))
 
 // ── axe-core, vendored and pinned ───────────────────────────────────────────
@@ -685,10 +685,49 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const died = (message) => Object.assign(new Error(message), { died: true })
 
 // ── the checks ──────────────────────────────────────────────────────────────
-const AXE_RUN = (tags) => `axe.run(document, { runOnly: { type: 'tag', values: ${JSON.stringify(tags)} }, resultTypes: ['violations', 'incomplete'] }).then((r) => ({
-  violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, tags: v.tags.filter((t) => /^wcag/.test(t)), nodes: v.nodes.map((n) => ({ target: n.target.join(' '), html: n.html.slice(0, 300), fix: n.failureSummary })) })),
-  incomplete: r.incomplete.map((v) => ({ id: v.id, help: v.help, count: v.nodes.length })),
-}))`
+// Where a failing element is in the page's source. axe-core names an element
+// by a CSS selector, which says nothing a developer can open a file at; a line
+// number does. In the page, each failing element is described by what can find
+// it again in the HTML the server sent: its kind, its place among elements of
+// that kind, the attributes that tell it apart, and the text it starts with.
+// How many elements share that description, and which of them it is, are kept
+// too, because a script can add a copy of an element the source already has.
+const PLACE_KEYS = ['id', 'name', 'for', 'href', 'src', 'action', 'type', 'role', 'alt', 'title', 'aria-label', 'class']
+const PIN_KEYS = ['id', 'name', 'for', 'href', 'src', 'action']
+const LOCATE = `(() => {
+  const keys = ${JSON.stringify(PLACE_KEYS)}, pins = ${JSON.stringify(PIN_KEYS)}
+  const firstText = (e) => { for (const c of e.childNodes) if (c.nodeType === 3 && c.textContent.trim()) return c.textContent.trim().replace(/\\s+/g, ' ').slice(0, 40); return '' }
+  const pin = (e) => pins.map((k) => e.getAttribute(k) ?? '').join('\\u0000') + '\\u0000' + firstText(e)
+  const kinds = new Map()
+  return (el) => {
+    if (!el || !el.tagName) return null
+    const tag = el.tagName.toLowerCase()
+    if (!kinds.has(tag)) { const all = [...document.getElementsByTagName(tag)]; kinds.set(tag, { all, pinned: all.map(pin) }) }
+    const { all, pinned } = kinds.get(tag)
+    const nth = all.indexOf(el), mine = pin(el)
+    const same = []
+    pinned.forEach((p, i) => { if (p === mine) same.push(i) })
+    const attrs = {}
+    for (const k of keys) if (el.hasAttribute(k)) attrs[k] = el.getAttribute(k)
+    return { tag, nth, count: all.length, attrs, text: firstText(el), twins: same.length, rank: same.indexOf(nth) }
+  }
+})()`
+
+const AXE_RUN = (tags) => `axe.run(document, { runOnly: { type: 'tag', values: ${JSON.stringify(tags)} }, resultTypes: ['violations', 'incomplete'] }).then((r) => {
+  const locate = ${LOCATE}
+  // One selector is one element in this document; more than one is inside a frame or a shadow root, which the page's own HTML does not hold.
+  const at = (t) => { if (t.length !== 1 || typeof t[0] !== 'string') return null; try { return locate(document.querySelector(t[0])) } catch { return null } }
+  return {
+    violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, tags: v.tags.filter((t) => /^wcag/.test(t)), nodes: v.nodes.map((n) => ({ target: n.target.join(' '), html: n.html.slice(0, 300), fix: n.failureSummary, at: at(n.target) })) })),
+    incomplete: r.incomplete.map((v) => ({ id: v.id, help: v.help, count: v.nodes.length })),
+  }
+})`
+
+// The page's HTML as the server sends it, read from inside the page so it goes
+// the way the page's own requests go: with its cookies, and under
+// --public-only through the egress filter. Up to 5 MB; a larger page, or one
+// that is not HTML when asked again, has no line numbers.
+const SOURCE = `fetch(location.href, { credentials: 'same-origin', cache: 'force-cache' }).then((r) => r.ok && /html/i.test(r.headers.get('content-type') || '') ? r.text() : null).then((t) => t && t.length <= 5000000 ? t : null).catch(() => null)`
 
 const LINKS = `[...document.links].map((a) => a.href)`
 
@@ -698,6 +737,7 @@ const LINKS = `[...document.links].map((a) => a.href)`
 // that hides its off-screen entries on purpose clips at every spacing and is
 // not a text-spacing failure.
 const REFLOW = `(() => {
+  const locate = ${LOCATE}
   const doc = document.documentElement
   const out = { overflow: Math.max(0, doc.scrollWidth - doc.clientWidth), clipped: [] }
   const boxes = []
@@ -719,13 +759,86 @@ const REFLOW = `(() => {
     if ((w > 2 && w > b.w + 2) || (h > 2 && h > b.h + 2)) {
       const el = b.el
       const tag = el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/)[0] : '')
-      out.clipped.push({ target: tag, text: el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) })
+      out.clipped.push({ target: tag, text: el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60), at: locate(el) })
       if (out.clipped.length >= 20) break
     }
   }
   style.remove()
   return out
 })()`
+
+// The page's start tags by kind, in order, each with the line it starts on, its
+// attributes and the text that follows it. Comments are passed over, and so is
+// whatever is inside an element whose contents the browser does not parse as
+// elements of the document: a script's code, a style sheet, a <title>, a
+// <noscript> (with scripts on), a <template>.
+const SKIP_INSIDE = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'noscript', 'iframe', 'noembed', 'noframes', 'template'])
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }
+function decodeEntities(s) {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+    if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? m
+    try { return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) } catch { return m }
+  })
+}
+function parseAttributes(s) {
+  const out = {}
+  for (const m of s.matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const k = m[1].toLowerCase()
+    if (!(k in out)) out[k] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? '')
+  }
+  return out
+}
+export function indexSource(html) {
+  const kinds = new Map()
+  const lower = html.toLowerCase()
+  const TAG = /<([a-z][a-z0-9:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/iy
+  let i = 0, line = 1, counted = 0
+  const lineAt = (pos) => { for (; counted < pos; counted++) if (html.charCodeAt(counted) === 10) line++; return line }
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt < 0) break
+    i = lt
+    if (html.startsWith('<!--', i)) { const end = html.indexOf('-->', i + 4); i = end < 0 ? html.length : end + 3; continue }
+    TAG.lastIndex = i
+    const m = TAG.exec(html)
+    if (!m) { i++; continue } // an end tag, a doctype, or a "<" that is only text
+    const tag = m[1].toLowerCase(), after = TAG.lastIndex
+    const next = html.indexOf('<', after)
+    const text = decodeEntities(html.slice(after, Math.min(next < 0 ? html.length : next, after + 400))).trim().replace(/\s+/g, ' ').slice(0, 40)
+    if (!kinds.has(tag)) kinds.set(tag, [])
+    kinds.get(tag).push({ line: lineAt(i), attrs: parseAttributes(m[2]), text })
+    i = after
+    if (SKIP_INSIDE.has(tag)) { const close = lower.indexOf(`</${tag}`, i); i = close < 0 ? html.length : close }
+  }
+  return kinds
+}
+
+// The line a failing element starts on, or null when the source cannot say.
+// Where no script added or removed elements of its kind, the nth element in the
+// page is the nth tag in the source. Where one did, the element is found by the
+// attributes and text that tell it apart; and where a script made copies of
+// it, so that more elements fit than the source has, there is no telling which
+// is which, and no line is given rather than a guess.
+export function lineFor(index, at) {
+  if (!index || !at || !at.tag) return null
+  const list = index.get(at.tag)
+  if (!list || !list.length) return null
+  const same = (a, b) => a === undefined || b === undefined || a === b
+  const tokens = (s) => String(s || '').split(/\s+/).filter(Boolean)
+  // A script may add attributes and classes, so only a value both sides have is compared.
+  const agrees = (c) => PLACE_KEYS.every((k) => k === 'class' || same(at.attrs[k], c.attrs[k]))
+    && (!at.attrs.class || !c.attrs.class || tokens(c.attrs.class).every((t) => tokens(at.attrs.class).includes(t)))
+    && (!at.text || !c.text || at.text === c.text)
+  const pinned = (c) => PIN_KEYS.some((k) => at.attrs[k] !== undefined && c.attrs[k] === at.attrs[k]) || (at.text.length >= 4 && c.text === at.text)
+  const guess = list[at.nth]
+  if (guess && agrees(guess) && (list.length === at.count || (pinned(guess) && at.twins === 1))) return guess.line
+  const fits = list.map((c, k) => ({ c, k })).filter(({ c }) => agrees(c) && pinned(c))
+  if (!fits.length) return null
+  if (fits.length === at.twins && at.rank >= 0) return fits[at.rank].c.line
+  if (at.twins !== 1) return null
+  fits.sort((a, b) => Math.abs(a.k - at.nth) - Math.abs(b.k - at.nth))
+  return fits[0].c.line
+}
 
 // ── the run ─────────────────────────────────────────────────────────────────
 // `o.onPage(page, state)` is called as each page starts ('start') and ends
@@ -825,6 +938,13 @@ export async function sweep(o, log = console.error) {
       const page = { url, title: '', results: [] }
       if (o.onPage) o.onPage(page, 'start')
       let discovered = null
+      // The page's source is read once, at the first width that gets as far as
+      // the checks, and every failing element on the page is given its line.
+      let index
+      const place = async (b, items) => {
+        if (index === undefined) { let html = null; try { html = await b.evaluate(SOURCE) } catch {} index = html ? indexSource(html) : null }
+        for (const n of items) { n.line = n.at ? lineFor(index, n.at) : null; delete n.at }
+      }
       // A browser that dies under a page may have been brought down by the
       // page before it, whose tab was still open while this one began to
       // load. So the first time it happens to a page, that width is tried
@@ -851,6 +971,7 @@ export async function sweep(o, log = console.error) {
           if (o.html) await b.evaluate(`document.documentElement.setAttribute(${JSON.stringify(o.html[0])}, ${JSON.stringify(o.html[1])}); true`)
           if (o.list) { if (!discovered) discovered = await b.evaluate(LINKS); continue }
           const axe = await b.work(`${axeSource};\n${AXE_RUN(o.tags)}`)
+          await place(b, axe.violations.flatMap((v) => v.nodes))
           // The links come from the first width that gets this far, so a page
           // that fails at one width still leads the crawl on.
           if (o.crawl && !discovered) discovered = await b.evaluate(LINKS)
@@ -872,7 +993,7 @@ export async function sweep(o, log = console.error) {
           const b = await browserAt(320)
           const opened = await b.open(url, o.timeout)
           if (o.html) await b.evaluate(`document.documentElement.setAttribute(${JSON.stringify(o.html[0])}, ${JSON.stringify(o.html[1])}); true`)
-          if (/html/i.test(opened.type)) { page.reflow = await b.work(REFLOW); if (!o.quiet && (page.reflow.overflow || page.reflow.clipped.length)) log(`${url} @320 reflow: overflow ${page.reflow.overflow}px, ${page.reflow.clipped.length} clipped`) }
+          if (/html/i.test(opened.type)) { page.reflow = await b.work(REFLOW); await place(b, page.reflow.clipped); if (!o.quiet && (page.reflow.overflow || page.reflow.clipped.length)) log(`${url} @320 reflow: overflow ${page.reflow.overflow}px, ${page.reflow.clipped.length} clipped`) }
           break
         } catch (e) {
           if (e.died && !triedAgain && !aborted()) { triedAgain = true; continue }
@@ -953,7 +1074,7 @@ export function renderHtml(report) {
   const when = new Date(report.generated).toUTCString()
   const ruleSections = s.rules.map((r) => {
     const rows = []
-    for (const p of report.pages) for (const res of p.results) if (!res.error) for (const v of res.violations) if (v.id === r.id) for (const n of v.nodes) rows.push(`<tr><td><a href="${esc(p.url)}">${esc(p.url)}</a></td><td>${res.width}</td><td><code>${esc(n.target)}</code></td><td><pre>${esc(n.fix)}</pre></td></tr>`)
+    for (const p of report.pages) for (const res of p.results) if (!res.error) for (const v of res.violations) if (v.id === r.id) for (const n of v.nodes) rows.push(`<tr><td><a href="${esc(p.url)}">${esc(p.url)}</a></td><td>${res.width}</td><td><code>${esc(n.target)}</code>${n.line ? `<br><small>line ${n.line}</small>` : ''}</td><td><pre>${esc(n.fix)}</pre></td></tr>`)
     return `<section aria-labelledby="r-${esc(r.id)}"><h3 id="r-${esc(r.id)}">${esc(r.id)} <span class="impact ${esc(r.impact)}">${esc(r.impact)}</span></h3>
 <p>${esc(r.help)}. ${r.nodes} element${r.nodes === 1 ? '' : 's'} on ${r.pages} page${r.pages === 1 ? '' : 's'}. <a href="${esc(r.helpUrl)}">How to fix it (axe-core)</a>. WCAG: ${esc(r.tags.filter((t) => /^wcag\d{3,}$/.test(t)).map((t) => t.replace(/^wcag(\d)(\d)(\d+)$/, '$1.$2.$3')).join(', ') || 'A/AA')}.</p>
 <div class="wide"><table><caption>Where ${esc(r.id)} fails</caption><thead><tr><th scope="col">Page</th><th scope="col">Width</th><th scope="col">Element</th><th scope="col">What to change</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>`

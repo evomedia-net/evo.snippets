@@ -52,6 +52,12 @@ node wcag-sweep.mjs --sitemap https://example.com/sitemap.xml --width 1280,375 -
   long URLs and selectors wrap, and a table that needs more room scrolls inside
   its own box, from the keyboard too), and focus shows in the report's own colours.
 - **`--json file.json`**: everything, for your own tooling.
+- **The line in the page's source** for every failing element: the line its tag
+  starts on in the HTML the server sends, as `line` in the JSON and beside the
+  selector in the report. The page is asked for once more, from inside the
+  browser, with the page's own cookies and under `--public-only` through its
+  filter. An element a script added, or one inside a frame or a shadow root, is
+  not in that HTML, and has no line rather than a neighbour's.
 
 ## What it checks
 
